@@ -252,16 +252,41 @@ func validateOutboundTransportSecurity(rawConfig interface{}, senderSettings *pr
 	}
 
 	if vlessCfg, ok := rawConfig.(*VLessOutboundConfig); ok {
-		if vlessCfg.Encryption != "" && vlessCfg.Encryption != "none" {
+		// The address and encryption may live either at the top level (simplified
+		// style) or inside the legacy "vnext" entry / its user object. Resolve both
+		// before checking, otherwise the "vnext" style silently bypasses this guard.
+		address := vlessCfg.Address
+		encryption := vlessCfg.Encryption
+		if address == nil && len(vlessCfg.Vnext) > 0 && vlessCfg.Vnext[0] != nil {
+			address = vlessCfg.Vnext[0].Address
+			if encryption == "" {
+				for _, rawUser := range vlessCfg.Vnext[0].Users {
+					var u struct {
+						Encryption string `json:"encryption"`
+					}
+					if json.Unmarshal(rawUser, &u) == nil && u.Encryption != "" {
+						encryption = u.Encryption
+						break
+					}
+				}
+			}
+		}
+		if encryption != "" && encryption != "none" {
 			return nil
 		}
-		if requiresTransportSecurity(vlessCfg.Address) {
+		if requiresTransportSecurity(address) {
 			return errors.New("vless without TLS or other encryption is prohibited unless the server address is a private IP or domain")
 		}
 	}
 
 	if tjCfg, ok := rawConfig.(*TrojanClientConfig); ok {
-		if requiresTransportSecurity(tjCfg.Address) {
+		// Same as VLESS: the address may live at the top level or inside the legacy
+		// "servers" entry.
+		address := tjCfg.Address
+		if address == nil && len(tjCfg.Servers) > 0 && tjCfg.Servers[0] != nil {
+			address = tjCfg.Servers[0].Address
+		}
+		if requiresTransportSecurity(address) {
 			return errors.New("trojan without TLS is prohibited unless the server address is a private IP or domain")
 		}
 	}
@@ -610,11 +635,6 @@ func (c *Config) Build() (*core.Config, error) {
 
 	if c.Reverse != nil {
 		return nil, errors.PrintRemovedFeatureError(`"legacy reverse"`, `"VLESS Reverse Proxy"`)
-		r, err := c.Reverse.Build()
-		if err != nil {
-			return nil, errors.New("failed to build reverse configuration").Base(err)
-		}
-		config.App = append(config.App, serial.ToTypedMessage(r))
 	}
 
 	if c.FakeDNS != nil {

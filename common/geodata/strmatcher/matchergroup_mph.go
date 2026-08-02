@@ -1,12 +1,21 @@
 package strmatcher
 
 import (
+	"errors"
 	"math/bits"
 	"runtime"
 	"sort"
 	"strings"
 	"unsafe"
 )
+
+// maxDisplacementSeed bounds the per-bucket displacement search in Build. For a
+// well-distributed rule set every bucket is tiny and a valid seed is found in a
+// handful of attempts. A pathological or maliciously crafted rule set (e.g. many
+// domains that collide into the same level-0 bucket) can make a collision-free
+// placement astronomically unlikely; without a bound the search runs forever and
+// hangs startup. When the bound is hit, Build fails loudly instead of hanging.
+const maxDisplacementSeed = 1 << 20
 
 // PrimeRK is the prime base used in Rabin-Karp algorithm.
 const PrimeRK = 16777619
@@ -120,6 +129,9 @@ func (g *MphMatcherGroup) Build() error {
 		hashedBucket = hashedBucket[:0]
 		seed := uint32(0)
 		for len(hashedBucket) != len(bucket) {
+			if seed > maxDisplacementSeed { // Cannot place this bucket; give up instead of looping forever
+				return errors.New("strmatcher: failed to build minimal perfect hash table (a bucket could not be placed within the seed limit; the domain rule set may be pathological or crafted to collide)")
+			}
 			for _, ruleIdx := range bucket {
 				memHash := MemHash(seed, g.rules[ruleIdx]) & g.level1Mask
 				if occupied[memHash] { // Collision occurred with this seed
